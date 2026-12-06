@@ -93,7 +93,7 @@ A common form of phishing is spamming the From display name with a well-known br
 ```ini
 [phish_targets]
 costco=costco.com
-paypa1=paypal.com
+paypal=paypal.com
 ```
 
 In the example shown, if the word Costco (or common lookalikes such as c0stc0) appear in the From display name, then the From domain must originate from costco.com.

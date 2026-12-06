@@ -1,6 +1,53 @@
 // validate message headers and some fields
-const tlds = require('haraka-tld')
-const utils = require('haraka-utils')
+import { parseHeader } from '@haraka/email-address'
+import * as tlds from '@haraka/tld'
+import * as utils from '@haraka/utils'
+
+/**
+ * @typedef {object} PhishTarget
+ * @property {string} brand
+ * @property {string} domain
+ * @property {RegExp} pattern
+ */
+
+const RFC5322_SINGULAR = [
+  'Date',
+  'From',
+  'Sender',
+  'Reply-To',
+  'To',
+  'Cc',
+  'Bcc',
+  'Message-Id',
+  'In-Reply-To',
+  'References',
+  'Subject',
+]
+
+const CHECKS = [
+  'duplicate_singular',
+  'missing_required',
+  'invalid_return_path',
+  'invalid_date',
+  'user_agent',
+  'direct_to_mx',
+  'from_match',
+  'delivered_to',
+  'mailing_list',
+  'from_phish',
+]
+
+const MLMS = {
+  'Mailing-List': [
+    { mlm: 'ezmlm', match: /ezmlm/i },
+    { mlm: 'yahoogroups', match: /yahoogroups/i },
+    { mlm: 'googlegroups', match: /googlegroups/i },
+  ],
+  Sender: [{ mlm: 'majordomo', start: 'owner-' }],
+  'X-Mailman-Version': [{ mlm: 'mailman' }],
+  'X-Majordomo-Version': [{ mlm: 'majordomo' }],
+  'X-Google-Loop': [{ mlm: 'googlegroups' }],
+}
 
 function domain_suffix_match(host, domain) {
   if (!host || !domain) return false
@@ -9,7 +56,18 @@ function domain_suffix_match(host, domain) {
   return h === d || h.endsWith(`.${d}`)
 }
 
-const { parseHeader } = require('@haraka/email-address')
+function header_list(setting, fallback) {
+  if (setting === undefined) return fallback
+  return String(setting)
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean)
+}
+
+function as_list(value) {
+  if (value === undefined || value === null) return []
+  return Array.isArray(value) ? value : [value]
+}
 
 // Unquoted commas in display names violate RFC 5322 but are common in
 // legitimate mail, e.g. "Doe, John <j@example.com>". Leniency is only a
@@ -21,30 +79,48 @@ function parse_from(hdr) {
     return parseHeader(hdr)
   } catch (err) {
     const addrs = parseHeader(hdr, { allowCommaInDisplayName: true })
-    if (addrs.some((a) => a.phrase.includes('@'))) throw err
+    if (addrs.some((a) => a.phrase?.includes('@'))) throw err
     return addrs
   }
 }
 
-exports.register = function () {
-  this.load_headers_ini()
-
-  if (this.cfg.check.duplicate_singular) this.register_hook('data_post', 'duplicate_singular')
-  if (this.cfg.check.missing_required) this.register_hook('data_post', 'missing_required')
-  if (this.cfg.check.invalid_return_path) this.register_hook('data_post', 'invalid_return_path')
-  if (this.cfg.check.invalid_date) this.register_hook('data_post', 'invalid_date')
-  if (this.cfg.check.user_agent) this.register_hook('data_post', 'user_agent')
-  if (this.cfg.check.direct_to_mx) this.register_hook('data_post', 'direct_to_mx')
-
-  if (this.cfg.check.from_match) this.register_hook('data_post', 'from_match')
-  if (this.cfg.check.delivered_to) this.register_hook('data_post', 'delivered_to')
-  if (this.cfg.check.mailing_list) this.register_hook('data_post', 'mailing_list')
-  if (this.cfg.check.from_phish) this.register_hook('data_post', 'from_phish')
+// RFC 5322 doesn't allow a group in From, and a Group has no address
+function first_mailbox(hdr) {
+  const addr = parse_from(hdr)[0]
+  return addr?.address ? addr : undefined
 }
 
-exports.load_headers_ini = function () {
-  const plugin = this
-  plugin.cfg = plugin.config.get(
+// Until the TLD lists load, every organizational domain is null. Haraka
+// catches a throw from a hook only while the hook runs synchronously, so a
+// throw after the await must be caught here or it stops the process.
+async function after_tlds_load(plugin, next, connection, name, check) {
+  if (!connection.transaction) return next()
+  try {
+    await tlds.ready
+  } catch (err) {
+    connection.transaction?.results.add(plugin, { err: `TLD lists failed to load: ${err.message}` })
+    return next()
+  }
+  if (!connection.transaction) return next()
+
+  try {
+    check.call(plugin, next, connection)
+  } catch (err) {
+    connection.transaction?.results.add(plugin, { err: `${name}: ${err.message}` })
+    next()
+  }
+}
+
+export function register() {
+  this.load_headers_ini()
+
+  for (const check of CHECKS) {
+    if (this.cfg.check[check]) this.register_hook('data_post', check)
+  }
+}
+
+export function load_headers_ini() {
+  this.cfg = this.config.get(
     'headers.ini',
     {
       booleans: [
@@ -68,191 +144,158 @@ exports.load_headers_ini = function () {
       ],
     },
     () => {
-      plugin.load_headers_ini()
+      this.load_headers_ini()
     },
   )
 
+  /** @type {PhishTarget[]} */
   this.phish_targets = []
 
-  if (plugin.cfg.phish_domains !== undefined) {
+  if (this.cfg.phish_domains !== undefined) {
     this.logerror('deprecated setting, update headers.ini per the README')
 
-    for (const domain in plugin.cfg.phish_domains) {
-      const brand = domain.split('.').slice(0, -1).join('.')
+    for (const domain in this.cfg.phish_domains) {
       this.phish_targets.push({
-        brand,
-        domain,
-        pattern: new RegExp(utils.regexp_escape(domain), 'i'),
+        brand: domain.split('.').slice(0, -1).join('.'),
+        domain: domain.toLowerCase(),
+        pattern: new RegExp(utils.regexp_escape(normalize_lookalikes(domain)), 'i'),
       })
     }
   }
 
-  if (plugin.cfg.phish_targets) {
-    for (const [brand, domain] of Object.entries(plugin.cfg.phish_targets)) {
-      // Use word boundaries to avoid false positives
-      const escaped_name = utils.regexp_escape(brand.toLowerCase())
+  if (this.cfg.phish_targets) {
+    for (const [brand, domain] of Object.entries(this.cfg.phish_targets)) {
+      // From is normalized before matching, so the brand must be too. Word
+      // boundaries, so "chase" doesn't match "purchase".
+      const escaped_name = utils.regexp_escape(normalize_lookalikes(brand))
       this.phish_targets.push({
         brand: brand.toLowerCase(),
+        domain: String(domain).toLowerCase(),
         pattern: new RegExp(`\\b${escaped_name}\\b`, 'i'),
-        domain,
       })
     }
   }
 }
 
-exports.duplicate_singular = function (next, connection) {
-  const plugin = this
+export function duplicate_singular(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
   // RFC 5322 Section 3.6, Headers that MUST be unique if present
-  const singular =
-    plugin.cfg.main.singular !== undefined
-      ? plugin.cfg.main.singular.split(',')
-      : ['Date', 'From', 'Sender', 'Reply-To', 'To', 'Cc', 'Bcc', 'Message-Id', 'In-Reply-To', 'References', 'Subject']
-
   const failures = []
-  for (const name of singular) {
-    if (connection.transaction.header.get_all(name).length <= 1) {
-      continue
-    }
+  for (const name of header_list(this.cfg.main.singular, RFC5322_SINGULAR)) {
+    if (txn.header.get_all(name).length <= 1) continue
 
-    connection.transaction.results.add(plugin, { fail: `duplicate:${name}` })
+    txn.results.add(this, { fail: `duplicate:${name}` })
     failures.push(name)
   }
 
   if (failures.length) {
-    if (plugin.cfg.reject.duplicate_singular) {
+    if (this.cfg.reject.duplicate_singular) {
       return next(DENY, `Only one ${failures[0]} header allowed. See RFC 5322, Section 3.6`)
     }
     return next()
   }
 
-  connection.transaction.results.add(plugin, { pass: 'duplicate' })
+  txn.results.add(this, { pass: 'duplicate' })
   next()
 }
 
-exports.missing_required = function (next, connection) {
-  const plugin = this
+export function missing_required(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
-  // Enforce RFC 5322 Section 3.6, Headers that MUST be present
-  const required = plugin.cfg.main.required !== undefined ? plugin.cfg.main.required.split(',') : ['Date', 'From']
-
+  // RFC 5322 Section 3.6, Headers that MUST be present
   const failures = []
-  for (const h of required) {
-    if (connection.transaction.header.get_all(h).length === 0) {
-      connection.transaction.results.add(plugin, { fail: `missing:${h}` })
-      failures.push(h)
-    }
+  for (const name of header_list(this.cfg.main.required, ['Date', 'From'])) {
+    if (txn.header.get_all(name).length) continue
+
+    txn.results.add(this, { fail: `missing:${name}` })
+    failures.push(name)
   }
 
   if (failures.length) {
-    if (plugin.cfg.reject.missing_required) {
+    if (this.cfg.reject.missing_required) {
       return next(DENY, `Required header '${failures[0]}' missing`)
     }
     return next()
   }
 
-  connection.transaction.results.add(plugin, { pass: 'missing' })
+  txn.results.add(this, { pass: 'missing' })
   next()
 }
 
-exports.invalid_return_path = function (next, connection) {
-  const plugin = this
-
-  // Tests for Return-Path headers that shouldn't be present
+export function invalid_return_path(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
   // RFC 5321#section-4.4 Trace Information
   //   A message-originating SMTP system SHOULD NOT send a message that
   //   already contains a Return-path header field.
-
-  // Return-Path, aka Reverse-PATH, Envelope FROM, RFC5321.MailFrom
-  const rp = connection.transaction.header.get('Return-Path')
-  if (rp) {
+  if (txn.header.get('Return-Path')) {
     if (connection.relaying) {
-      // On messages we originate
-      connection.transaction.results.add(plugin, {
-        fail: 'Return-Path',
-        emit: true,
-      })
-      if (plugin.cfg.reject.invalid_return_path) {
+      txn.results.add(this, { fail: 'Return-Path', emit: true })
+      if (this.cfg.reject.invalid_return_path) {
         return next(DENY, 'outgoing mail must not have a Return-Path header (RFC 5321)')
       }
       return next()
     }
 
-    // generally, messages from the internet shouldn't have a
-    // Return-Path, except for when they can. Read RFC 5321, it's
-    // complicated. In most cases, The Right Thing to do here is to
-    // strip the Return-Path header.
-    connection.transaction.remove_header('Return-Path')
-    // unless it was added by Haraka. Which at present, doesn't.
+    // RFC 5321 allows an inbound Return-Path in rare cases, but stripping it
+    // is almost always right.
+    txn.remove_header('Return-Path')
   }
 
-  connection.transaction.results.add(plugin, { pass: 'Return-Path' })
+  txn.results.add(this, { pass: 'Return-Path' })
   next()
 }
 
-exports.invalid_date = function (next, connection) {
-  const plugin = this
+export function invalid_date(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
-  // Assure Date header value is [somewhat] sane
-  const msg_date_hdrs = connection.transaction.header.get_all('Date')
-  if (!msg_date_hdrs || msg_date_hdrs.length === 0) return next()
+  const raw_date = txn.header.get_all('Date')[0]
+  if (raw_date === undefined) return next()
 
-  const raw_date = msg_date_hdrs[0]
-  connection.logdebug(plugin, `message date: ${utils.sanitize(raw_date, { replacement: '?' })}`)
+  connection.logdebug(this, `message date: ${utils.sanitize(raw_date, { replacement: '?' })}`)
   const msg_date = Date.parse(raw_date)
 
   if (Number.isNaN(msg_date)) {
-    connection.transaction.results.add(plugin, { fail: 'invalid_date(unparseable)' })
-    if (plugin.cfg.reject.invalid_date) {
+    txn.results.add(this, { fail: 'invalid_date(unparseable)' })
+    if (this.cfg.reject.invalid_date) {
       return next(DENY, 'The Date header could not be parsed')
     }
     return next()
   }
 
-  const date_future_days = plugin.cfg.main.date_future_days !== undefined ? plugin.cfg.main.date_future_days : 2
-
-  if (date_future_days > 0) {
-    const too_future = new Date()
-    too_future.setHours(too_future.getHours() + 24 * date_future_days)
-    // connection.logdebug(plugin, "too future: " + too_future);
-    if (msg_date > too_future) {
-      connection.transaction.results.add(plugin, {
-        fail: 'invalid_date(future)',
-      })
-      if (plugin.cfg.reject.invalid_date) {
-        return next(DENY, 'The Date header is too far in the future')
-      }
-      return next()
+  const day_ms = 24 * 60 * 60 * 1000
+  const date_future_days = this.cfg.main.date_future_days ?? 2
+  if (date_future_days > 0 && msg_date > Date.now() + date_future_days * day_ms) {
+    txn.results.add(this, { fail: 'invalid_date(future)' })
+    if (this.cfg.reject.invalid_date) {
+      return next(DENY, 'The Date header is too far in the future')
     }
+    return next()
   }
 
-  const date_past_days = plugin.cfg.main.date_past_days !== undefined ? plugin.cfg.main.date_past_days : 15
-
-  if (date_past_days > 0) {
-    const too_old = new Date()
-    too_old.setHours(too_old.getHours() - 24 * date_past_days)
-    // connection.logdebug(plugin, "too old: " + too_old);
-    if (msg_date < too_old) {
-      connection.loginfo(plugin, `date is older than: ${too_old}`)
-      connection.transaction.results.add(plugin, { fail: 'invalid_date(past)' })
-      if (plugin.cfg.reject.invalid_date) {
-        return next(DENY, 'The Date header is too old')
-      }
-      return next()
+  const date_past_days = this.cfg.main.date_past_days ?? 15
+  const too_old = Date.now() - date_past_days * day_ms
+  if (date_past_days > 0 && msg_date < too_old) {
+    connection.loginfo(this, `date is older than: ${new Date(too_old)}`)
+    txn.results.add(this, { fail: 'invalid_date(past)' })
+    if (this.cfg.reject.invalid_date) {
+      return next(DENY, 'The Date header is too old')
     }
+    return next()
   }
 
-  connection.transaction.results.add(plugin, { pass: 'invalid_date' })
+  txn.results.add(this, { pass: 'invalid_date' })
   next()
 }
 
-exports.user_agent = function (next, connection) {
-  const plugin = this
-
-  if (!connection.transaction) return next()
-
-  let found_ua = 0
+export function user_agent(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
   // User-Agent: Thunderbird, Squirrelmail, Roundcube, Mutt, MacOutlook,
   //             Kmail, IMP
@@ -260,294 +303,228 @@ exports.user_agent = function (next, connection) {
   //           Cold Fusion, Zimbra, Evolution
   // X-Yahoo-Newman-Property: Yahoo
   // X-MS-Has-Attach: Outlook 15
-
-  // Check for User-Agent
   const headers = ['user-agent', 'x-mailer', 'x-mua', 'x-yahoo-newman-property', 'x-ms-has-attach']
-  // for (const h in headers) {}
+
+  let found_ua = false
   for (const name of headers) {
-    const header = connection.transaction.header.get(name)
-    if (!header) continue // header not present
-    found_ua++
-    connection.transaction.results.add(plugin, {
-      pass: `UA(${header.substring(0, 12)})`,
-    })
+    const header = txn.header.get(name).trim()
+    if (!header) continue
+    found_ua = true
+    txn.results.add(this, { pass: `UA(${header.substring(0, 12)})` })
   }
   if (found_ua) return next()
 
-  connection.transaction.results.add(plugin, { fail: 'UA' })
+  txn.results.add(this, { fail: 'UA' })
   next()
 }
 
-exports.direct_to_mx = function (next, connection) {
-  const plugin = this
-
-  if (!connection.transaction) return next()
+export function direct_to_mx(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
   // Legit messages normally have at least 2 hops (Received headers)
   //     MUA -> sending MTA -> Receiving MTA (Haraka?)
   if (connection.notes.auth_user) {
-    // User authenticated, so we're likely the first MTA
-    connection.transaction.results.add(plugin, { skip: 'direct-to-mx(auth)' })
+    // authenticated, so we're likely the first MTA
+    txn.results.add(this, { skip: 'direct-to-mx(auth)' })
     return next()
   }
 
-  // what about connection.relaying?
-
-  const received = connection.transaction.header.get_all('received')
-  if (!received) {
-    connection.transaction.results.add(plugin, { fail: 'direct-to-mx(none)' })
+  const c = txn.header.get_all('received').length
+  if (c === 0) {
+    txn.results.add(this, { fail: 'direct-to-mx(none)' })
     return next()
   }
 
-  const c = received.length
   if (c < 2) {
-    connection.transaction.results.add(plugin, {
-      fail: `direct-to-mx(too few Received(${c}))`,
-    })
+    txn.results.add(this, { fail: `direct-to-mx(too few Received(${c}))` })
     return next()
   }
 
-  connection.transaction.results.add(plugin, { pass: `direct-to-mx(${c})` })
+  txn.results.add(this, { pass: `direct-to-mx(${c})` })
   next()
 }
 
-exports.from_match = function (next, connection) {
-  const plugin = this
+// A header From that doesn't match the envelope FROM is common in ham (~10%)
+// but much more likely in spam, so it's useful for heuristics.
+export function from_match(next, connection) {
+  return after_tlds_load(this, next, connection, 'from_match', match_from)
+}
 
-  // see if the header From matches the envelope FROM. There are valid
-  // cases to not match (~10% of ham) but a non-match is much more
-  // likely to be spam than ham. This test is useful for heuristics.
-  if (!connection.transaction) return next()
+function match_from(next, connection) {
+  const txn = connection.transaction
 
-  const env_addr = connection.transaction.mail_from
-  if (!env_addr) {
-    connection.transaction.results.add(plugin, { fail: 'from_match(null)' })
+  const env_addr = txn.mail_from
+  if (!env_addr || env_addr.isNull()) {
+    txn.results.add(this, { fail: 'from_match(null)' })
     return next()
   }
 
-  const hdr_from = connection.transaction.header.get_decoded('From')
+  const hdr_from = txn.header.get_decoded('From')
   if (!hdr_from) {
-    connection.transaction.results.add(plugin, { fail: 'from_match(missing)' })
+    txn.results.add(this, { fail: 'from_match(missing)' })
     return next()
   }
 
   let hdr_addr
   try {
-    hdr_addr = parse_from(hdr_from)[0]
+    hdr_addr = first_mailbox(hdr_from)
   } catch (e) {
     connection.logwarn(
-      plugin,
+      this,
       `parsing "${utils.sanitize(hdr_from.trim(), { replacement: '?' })}" with @haraka/email-address returned error: ${e.message}`,
     )
-    connection.transaction.results.add(plugin, {
-      fail: 'from_match(rfc_violation)',
-    })
+    txn.results.add(this, { fail: 'from_match(rfc_violation)' })
     return next()
   }
 
   if (!hdr_addr) {
-    connection.loginfo(plugin, `address at fault is: ${utils.sanitize(hdr_from, { replacement: '?' })}`)
-    connection.transaction.results.add(plugin, {
-      fail: 'from_match(unparsable)',
-    })
+    connection.loginfo(this, `address at fault is: ${utils.sanitize(hdr_from, { replacement: '?' })}`)
+    txn.results.add(this, { fail: 'from_match(unparsable)' })
     return next()
   }
 
   if (env_addr.address.toLowerCase() === hdr_addr.address.toLowerCase()) {
-    connection.transaction.results.add(plugin, { pass: 'from_match' })
+    txn.results.add(this, { pass: 'from_match' })
     return next()
   }
 
-  const extra = ['domain']
   const env_dom = tlds.get_organizational_domain(env_addr.host)
   const msg_dom = tlds.get_organizational_domain(hdr_addr.host)
   if (env_dom && msg_dom && env_dom.toLowerCase() === msg_dom.toLowerCase()) {
-    const fcrdns = connection.results.get('fcrdns')
-    const fcrdns_host = fcrdns && (Array.isArray(fcrdns.fcrdns) ? fcrdns.fcrdns[0] : fcrdns.fcrdns)
-    if (domain_suffix_match(fcrdns_host, msg_dom)) {
-      extra.push('fcrdns')
-    }
-    const helo = connection.results.get('helo.checks')
-    if (helo && domain_suffix_match(helo.helo_host, msg_dom)) {
-      extra.push('helo')
-    }
+    const extra = ['domain']
+    const fcrdns = as_list(connection.results.get('fcrdns')?.fcrdns)
+    if (fcrdns.some((host) => domain_suffix_match(host, msg_dom))) extra.push('fcrdns')
 
-    connection.transaction.results.add(plugin, {
-      pass: `from_match(${extra.join(',')})`,
-    })
+    if (domain_suffix_match(connection.results.get('helo.checks')?.helo_host, msg_dom)) extra.push('helo')
+
+    txn.results.add(this, { pass: `from_match(${extra.join(',')})` })
     return next()
   }
 
-  connection.transaction.results.add(plugin, {
-    emit: true,
-    fail: `from_match(${env_dom} / ${msg_dom})`,
-  })
+  txn.results.add(this, { emit: true, fail: `from_match(${env_dom} / ${msg_dom})` })
   next()
 }
 
-exports.delivered_to = function (next, connection) {
-  const plugin = this
-
+export function delivered_to(next, connection) {
   const txn = connection.transaction
   if (!txn) return next()
-  const del_to = txn.header.get('Delivered-To')
-  if (!del_to) return next()
 
-  const rcpts = connection.transaction.rcpt_to
-  for (const rcptElement of rcpts) {
-    const rcpt = rcptElement.address
-    if (rcpt !== del_to) continue
-    connection.transaction.results.add(plugin, {
-      emit: true,
-      fail: 'delivered_to',
-    })
-    if (!plugin.cfg.reject.delivered_to) continue
-    return next(DENY, 'Invalid Delivered-To header content')
+  const del_to = new Set(txn.header.get_all('Delivered-To').map((v) => v.trim().toLowerCase()))
+  if (del_to.size === 0) return next()
+
+  for (const rcpt of txn.rcpt_to) {
+    if (!del_to.has(rcpt.address.toLowerCase())) continue
+    txn.results.add(this, { emit: true, fail: 'delivered_to' })
+    if (this.cfg.reject.delivered_to) return next(DENY, 'Invalid Delivered-To header content')
   }
 
   next()
 }
 
-exports.mailing_list = function (next, connection) {
-  const plugin = this
-  if (!connection.transaction) return next()
+export function mailing_list(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
 
-  const mlms = {
-    'Mailing-List': [
-      { mlm: 'ezmlm', match: 'ezmlm' },
-      { mlm: 'yahoogroups', match: 'yahoogroups' },
-      { mlm: 'googlegroups', match: 'googlegroups' },
-    ],
-    Sender: [{ mlm: 'majordomo', start: 'owner-' }],
-    'X-Mailman-Version': [{ mlm: 'mailman' }],
-    'X-Majordomo-Version': [{ mlm: 'majordomo' }],
-    'X-Google-Loop': [{ mlm: 'googlegroups' }],
-  }
+  let found_mlm = false
 
-  let found_mlm = 0
-  const txr = connection.transaction.results
+  for (const [name, mlms] of Object.entries(MLMS)) {
+    const header = txn.header.get(name)
+    if (!header) continue
 
-  for (const name of Object.keys(mlms)) {
-    const header = connection.transaction.header.get(name)
-    if (!header) {
-      continue
-    } // header not present
-    for (const j of mlms[name]) {
-      if (j.start) {
-        if (header.substring(0, j.start.length) === j.start) {
-          txr.add(plugin, { pass: `MLM(${j.mlm})` })
-          found_mlm++
-          continue
-        }
-        connection.logdebug(plugin, `mlm start miss: ${name}: ${header}`)
-      }
-      if (j.match) {
-        if (header.match(new RegExp(j.match, 'i'))) {
-          txr.add(plugin, { pass: `MLM(${j.mlm})` })
-          found_mlm++
-          continue
-        }
-        connection.logdebug(plugin, `mlm match miss: ${name}: ${header}`)
-      }
-      if (name === 'X-Mailman-Version') {
-        txr.add(plugin, { pass: `MLM(${j.mlm})` })
-        found_mlm++
+    for (const { mlm, match, start } of mlms) {
+      if (start && !header.startsWith(start)) {
+        connection.logdebug(this, `mlm start miss: ${name}: ${utils.sanitize(header, { replacement: '?' })}`)
         continue
       }
-      if (name === 'X-Majordomo-Version') {
-        txr.add(plugin, { pass: `MLM(${j.mlm})` })
-        found_mlm++
+      if (match && !match.test(header)) {
+        connection.logdebug(this, `mlm match miss: ${name}: ${utils.sanitize(header, { replacement: '?' })}`)
         continue
       }
-      if (name === 'X-Google-Loop') {
-        txr.add(plugin, { pass: `MLM(${j.mlm})` })
-        found_mlm++
-        continue
-      }
+      txn.results.add(this, { pass: `MLM(${mlm})` })
+      found_mlm = true
     }
   }
   if (found_mlm) return next()
 
-  connection.transaction.results.add(plugin, { msg: 'not MLM' })
+  txn.results.add(this, { msg: 'not MLM' })
   next()
 }
 
-exports.from_phish = function (next, connection) {
-  if (!connection.transaction) return next()
+export function from_phish(next, connection) {
+  return after_tlds_load(this, next, connection, 'from_phish', check_phish)
+}
 
+function check_phish(next, connection) {
+  const txn = connection.transaction
+  const hdr_from = txn.header.get_decoded('from')
+  if (!hdr_from) {
+    txn.results.add(this, { skip: 'from_phish(missing)' })
+    return next()
+  }
+
+  let hdr_from_addr
   try {
-    const hdr_from = connection.transaction.header.get_decoded('from')
-
-    if (!hdr_from) {
-      connection.transaction.results.add(this, { skip: 'from_phish(missing)' })
-      return next()
-    }
-
-    let hdr_from_addr
-    try {
-      hdr_from_addr = parse_from(hdr_from)[0]
-    } catch {
-      // the brand patterns don't need the address, so an unparseable From must still be checked
-    }
-    const hdr_from_domain = hdr_from_addr
-      ? tlds.get_organizational_domain(hdr_from_addr.address.split('@').at(-1))
-      : 'unparseable'
-
-    for (const pt of this.phish_targets) {
-      if (pt.pattern.test(this.normalize_lookalikes(hdr_from))) {
-        if (exports.has_auth_match(pt.domain, connection)) continue
-
-        if (hdr_from_domain !== pt.domain) {
-          connection.transaction.results.add(this, {
-            fail: `from_phish(${pt.brand})`,
-            msg: `'${pt.brand}' found when domain is '${hdr_from_domain}' instead of '${pt.domain}'`,
-          })
-
-          if (this.cfg.reject.from_phish) {
-            return next(DENY, `Phishing message appears to impersonate ${pt.domain}`)
-          }
-          return next()
-        }
-      }
-    }
-
-    if (!hdr_from_addr) {
-      connection.transaction.results.add(this, { fail: 'from_phish(unparseable)' })
-      return next()
-    }
-
-    connection.transaction.results.add(this, { pass: 'from_phish' })
-    next()
-  } catch (err) {
-    connection.transaction.results.add(this, { err: `from_phish: ${err}` })
-    next()
+    hdr_from_addr = first_mailbox(hdr_from)
+  } catch {
+    // the brand patterns don't need the address, so an unparseable From must still be checked
   }
-}
+  const hdr_from_domain = hdr_from_addr
+    ? tlds.get_organizational_domain(hdr_from_addr.address.split('@').at(-1))
+    : 'unparseable'
 
-exports.has_auth_match = function (domain, conn) {
-  // check domain RegEx against spf, dkim, and fcrdns for a match
-  const re = new RegExp(utils.regexp_escape(domain), 'i')
+  const normalized = this.normalize_lookalikes(hdr_from)
+  for (const pt of this.phish_targets) {
+    if (!pt.pattern.test(normalized)) continue
+    if (hdr_from_domain === pt.domain) continue
+    if (this.has_auth_match(pt.domain, connection)) continue
 
-  const spf = conn.transaction.results.get('spf') // only check mfrom
-  if (spf && re.test(spf.pass)) return true
+    txn.results.add(this, {
+      fail: `from_phish(${pt.brand})`,
+      msg: `'${pt.brand}' found when domain is '${hdr_from_domain}' instead of '${pt.domain}'`,
+    })
 
-  // try DKIM via results
-  const dkim = conn.transaction.results.get('dkim')
-  if (dkim && re.test(dkim.pass)) return true
-
-  // fallback DKIM via notes
-  const dkim_note = conn.transaction.notes.dkim_results
-  if (dkim_note) {
-    const passes = dkim_note.filter((r) => r.result === 'pass' && re.test(r.domain))
-    if (passes.length) return true
+    if (this.cfg.reject.from_phish) {
+      return next(DENY, `Phishing message appears to impersonate ${pt.domain}`)
+    }
+    return next()
   }
 
-  if (this.has_fcrdns_match(domain, conn)) return true
+  if (!hdr_from_addr) {
+    txn.results.add(this, { fail: 'from_phish(unparseable)' })
+    return next()
+  }
 
-  return false
+  txn.results.add(this, { pass: 'from_phish' })
+  next()
 }
 
-exports.normalize_lookalikes = function (text) {
+/**
+ * @param {string} domain
+ * @param {any} conn
+ * @returns {boolean} SPF, DKIM, or FCrDNS authenticated domain or one of its subdomains
+ */
+export function has_auth_match(domain, conn) {
+  const matches = (host) => domain_suffix_match(host, domain)
+
+  // spf's connection-scoped pass list also holds HELO and earlier transactions' passes
+  const spf = conn.transaction.results.get('spf')
+  if (spf?.scope === 'mfrom' && spf.result === 'Pass' && matches(spf.domain)) return true
+
+  if (as_list(conn.transaction.results.get('dkim')?.pass).some(matches)) return true
+
+  const dkim_note = as_list(conn.transaction.notes.dkim_results)
+  if (dkim_note.some((r) => r.result === 'pass' && matches(r.domain))) return true
+
+  return this.has_fcrdns_match(domain, conn)
+}
+
+/**
+ * @param {string} text
+ * @returns {string} text in lower case, with look-alike digits and symbols
+ *   replaced by the letters they imitate
+ */
+export function normalize_lookalikes(text) {
   return text
     .toLowerCase()
     .replace(/0/g, 'o')
@@ -562,16 +539,12 @@ exports.normalize_lookalikes = function (text) {
     .replace(/\$/g, 's')
 }
 
-exports.has_fcrdns_match = function (sender_od, connection) {
-  const fcrdns = connection.results.get('fcrdns')
-  if (!fcrdns) return false
-  if (!fcrdns.fcrdns) return false
-
-  let mail_host = fcrdns.fcrdns
-  if (Array.isArray(mail_host)) mail_host = fcrdns.fcrdns[0]
-
-  const fcrdns_od = tlds.get_organizational_domain(mail_host)
-  if (fcrdns_od !== sender_od) return false
-
-  return true
+/**
+ * @param {string} sender_od the sender's organizational domain
+ * @param {any} connection
+ * @returns {boolean} an FCrDNS host has organizational domain sender_od
+ */
+export function has_fcrdns_match(sender_od, connection) {
+  const fcrdns = as_list(connection.results.get('fcrdns')?.fcrdns)
+  return fcrdns.some((host) => tlds.get_organizational_domain(host) === sender_od)
 }
