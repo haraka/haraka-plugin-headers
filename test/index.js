@@ -1,24 +1,15 @@
-// node.js built-in modules
-const assert = require('node:assert')
-const { describe, it, beforeEach } = require('node:test')
+import assert from 'node:assert/strict'
+import { describe, it, beforeEach } from 'node:test'
 
-// npm modules
-const { Address } = require('@haraka/email-address')
-const constants = require('haraka-constants')
-const { makeConnection, makePlugin } = require('haraka-test-fixtures')
-
-// start of tests
-//    assert: https://nodejs.org/api/assert.html
-//    node:test: https://nodejs.org/api/test.html
+import { Address } from '@haraka/email-address'
+import * as constants from '@haraka/constants'
+import * as tlds from '@haraka/tld'
+import { makeConnection, makePlugin } from '@haraka/test-fixtures'
 
 let plugin, connection
 
 beforeEach(() => {
   plugin = makePlugin('haraka-plugin-headers')
-
-  try {
-    plugin.addrparser = require('@haraka/email-address')
-  } catch (ignore) {}
 
   connection = makeConnection({ withTxn: true })
 })
@@ -32,7 +23,6 @@ describe('haraka-plugin-headers', () => {
 describe('load_headers_ini', () => {
   it('loads headers.ini from config/headers.ini', () => {
     plugin.load_headers_ini()
-    // console.log(plugin.cfg);
     assert.ok(plugin.cfg)
   })
 
@@ -58,7 +48,6 @@ describe('user_agent', () => {
     connection.transaction.header.add_end('User-Agent', 'Thunderbird')
     plugin.user_agent(() => {
       const r = connection.transaction.results.get(plugin)
-      // console.log(r)
       assert.equal(true, /UA/.test(r.pass))
       assert.equal(false, /UA/.test(r.fail))
       done()
@@ -169,7 +158,6 @@ describe('from_match', () => {
     plugin.cfg.check.from_match = true
     connection.transaction.mail_from = new Address('<test@example.com>')
     connection.transaction.header.add_end('From', 'test@example.net')
-    // console.log(this.connection.transaction.results);
     plugin.from_match(() => {
       const r = connection.transaction.results.get(plugin)
       assert.equal(true, /^from_match/.test(r.fail))
@@ -267,7 +255,6 @@ describe('delivered_to', () => {
 
   it('no recipient match', (t, done) => {
     plugin.cfg.check.delivered_to = true
-    // this.connection.transaction.mail_from = new Address('<test@example.com>');
     connection.transaction.header.add_end('Delivered-To', 'user@example.com')
     plugin.delivered_to(function (res, msg) {
       assert.equal(undefined, res)
@@ -278,7 +265,6 @@ describe('delivered_to', () => {
 
   it('recipient match', (t, done) => {
     plugin.cfg.check.delivered_to = true
-    // this.connection.transaction.mail_from = new Address('<test@example.com>');
     connection.transaction.header.add_end('Delivered-To', 'user@example.com')
     connection.transaction.rcpt_to.push(new Address('user@example.com'))
     plugin.delivered_to(function (res, msg) {
@@ -291,7 +277,6 @@ describe('delivered_to', () => {
   it('recipient match, reject disabled', (t, done) => {
     plugin.cfg.check.delivered_to = true
     plugin.cfg.reject.delivered_to = false
-    // this.connection.transaction.mail_from = new Address('<test@example.com>');
     connection.transaction.header.add_end('Delivered-To', 'user@example.com')
     connection.transaction.rcpt_to.push(new Address('user@example.com'))
     plugin.delivered_to(function (res, msg) {
@@ -309,7 +294,7 @@ describe('has_auth_match', () => {
   })
 
   it('detects a passed SPF auth', (t, done) => {
-    connection.transaction.results.add({ name: 'spf' }, { pass: 'test.com' })
+    connection.transaction.results.add({ name: 'spf' }, { scope: 'mfrom', result: 'Pass', domain: 'test.com' })
     assert.equal(plugin.has_auth_match('test.com', connection), true)
     done()
   })
@@ -333,7 +318,6 @@ describe('from_phish', () => {
     connection.transaction.header.add_end('From', '"Test User" <test@example.com>')
     plugin.from_phish(() => {
       const r = connection.transaction.results.get(plugin)
-      // console.log(r)
       assert.equal(true, r.pass.includes('from_phish'))
       done()
     }, connection)
@@ -344,7 +328,6 @@ describe('from_phish', () => {
     connection.transaction.header.add_end('From', 'Amazon <test@ayodongbanyak08.com>')
     plugin.from_phish(() => {
       const r = connection.transaction.results.get(plugin)
-      // console.log(r)
       assert.equal(r.fail.length, 1)
       done()
     }, connection)
@@ -366,7 +349,7 @@ describe('from_phish', () => {
   ]) {
     it(`fails a brand on a trusted domain after an untrusted address: ${from}`, async () => {
       // before the PSL loads, every domain is null and any brand fails regardless of parsing
-      await require('haraka-tld').ready
+      await tlds.ready
       connection.transaction.header.add_end('From', from)
       await new Promise((resolve) => plugin.from_phish(resolve, connection))
       const r = connection.transaction.results.get(plugin)
@@ -407,7 +390,6 @@ describe('from_phish', () => {
   })
 
   it('passes dkim match', (t, done) => {
-    // this.plugin.cfg.check.from_phish=true;
     connection.transaction.mail_from = new Address(
       '<01010173e2d51ce9-fda858da-b513-412f-b03b-6db12012417e-000000@us-west-2.amazonses.com>',
     )
@@ -499,7 +481,7 @@ describe('from_phish', () => {
 
   for (const testCase of testCases) {
     it(testCase.description, async () => {
-      await require('haraka-tld').ready
+      await tlds.ready
       if (!plugin.cfg) plugin.cfg = {}
       if (!plugin.cfg.reject) plugin.cfg.reject = {}
       plugin.cfg.reject.from_phish = true
@@ -714,8 +696,6 @@ describe('normalize_lookalikes', () => {
 })
 
 describe('has_fcrdns_match', () => {
-  const tlds = require('haraka-tld')
-
   it('false without fcrdns results', () => {
     assert.equal(plugin.has_fcrdns_match('example.com', connection), false)
   })
@@ -734,8 +714,6 @@ describe('has_fcrdns_match', () => {
 })
 
 describe('from_match edge cases', () => {
-  const tlds = require('haraka-tld')
-
   it('fails when there is no envelope sender', (t, done) => {
     connection.transaction.header.add_end('From', 'a@b.com')
     plugin.from_match(() => {
@@ -817,7 +795,156 @@ describe('from_match edge cases', () => {
 describe('has_auth_match', () => {
   it('escapes domain dots so multi-dot domains match literally', () => {
     // Without full escaping, 'example.co.uk' as a regex would match 'exampleXco.uk'.
-    connection.transaction.results.add({ name: 'spf' }, { pass: 'exampleXcoXuk' })
+    connection.transaction.results.add({ name: 'spf' }, { scope: 'mfrom', result: 'Pass', domain: 'exampleXcoXuk' })
     assert.equal(plugin.has_auth_match('example.co.uk', connection), false)
+  })
+})
+
+describe('edge cases', () => {
+  const run = (hook) => new Promise((resolve) => plugin[hook]((...args) => resolve(args), connection))
+
+  for (const hook of [
+    'duplicate_singular',
+    'missing_required',
+    'invalid_return_path',
+    'invalid_date',
+    'user_agent',
+    'direct_to_mx',
+    'from_match',
+    'delivered_to',
+    'mailing_list',
+    'from_phish',
+  ]) {
+    it(`${hook} skips when the transaction is gone`, async () => {
+      connection.transaction = null
+      assert.deepEqual(await run(hook), [])
+    })
+  }
+
+  it('missing_required trims spaces in the header list', async () => {
+    plugin.cfg.main.required = 'From, Date'
+    connection.transaction.add_header('From', 'a@b.com')
+    connection.transaction.add_header('Date', new Date().toUTCString())
+    await run('missing_required')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, [])
+  })
+
+  it('duplicate_singular trims spaces in the header list', async () => {
+    plugin.cfg.main.singular = 'From, Subject'
+    connection.transaction.add_header('Subject', 'one')
+    connection.transaction.add_header('Subject', 'two')
+    await run('duplicate_singular')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['duplicate:Subject'])
+  })
+
+  it('direct_to_mx reports no Received headers as none', async () => {
+    await run('direct_to_mx')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['direct-to-mx(none)'])
+  })
+
+  it('user_agent leaves the line ending out of the result', async () => {
+    connection.transaction.header.parse(['User-Agent: Mutt\r\n'])
+    await run('user_agent')
+    assert.deepEqual(connection.transaction.results.get(plugin).pass, ['UA(Mutt)'])
+  })
+
+  it('delivered_to matches a parsed header, ignoring case', async () => {
+    connection.transaction.header.parse(['Delivered-To: User@Example.COM\r\n'])
+    connection.transaction.rcpt_to.push(new Address('<user@example.com>'))
+    const [code] = await run('delivered_to')
+    assert.equal(code, constants.DENY)
+  })
+
+  it('delivered_to checks every Delivered-To header', async () => {
+    connection.transaction.header.parse(['Delivered-To: other@example.com\r\n', 'Delivered-To: user@example.com\r\n'])
+    connection.transaction.rcpt_to.push(new Address('<user@example.com>'))
+    const [code] = await run('delivered_to')
+    assert.equal(code, constants.DENY)
+  })
+
+  it('from_match fails the null sender', async () => {
+    connection.transaction.mail_from = new Address('<>')
+    connection.transaction.header.add_end('From', 'a@example.com')
+    await run('from_match')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['from_match(null)'])
+  })
+
+  it('from_match fails a group in From', async () => {
+    connection.transaction.mail_from = new Address('<a@example.com>')
+    connection.transaction.header.add_end('From', 'Friends: a@example.com;')
+    await run('from_match')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['from_match(unparsable)'])
+  })
+
+  it('from_phish treats a group in From as unparseable', async () => {
+    connection.transaction.header.add_end('From', 'PayPal: a@example.net;')
+    await run('from_phish')
+    const r = connection.transaction.results.get(plugin)
+    assert.deepEqual(r.fail, ['from_phish(paypal)'])
+    assert.deepEqual(r.err, [])
+  })
+
+  it("from_phish honors this transaction's SPF pass", async () => {
+    connection.transaction.header.add_end('From', 'PayPal <service@mail.example.net>')
+    connection.transaction.results.add({ name: 'spf' }, { scope: 'mfrom', result: 'Pass', domain: 'bounce.paypal.com' })
+    await run('from_phish')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, [])
+  })
+
+  it("from_phish ignores the connection's SPF passes (HELO, earlier transactions)", async () => {
+    connection.transaction.header.add_end('From', 'PayPal <service@mail.example.net>')
+    connection.results.add({ name: 'spf' }, { pass: 'paypal.com' })
+    await run('from_phish')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['from_phish(paypal)'])
+  })
+
+  it('from_phish matches a brand written with look-alikes', async () => {
+    plugin.cfg.phish_targets = { '3m': '3m.com' }
+    plugin.config.get = () => plugin.cfg
+    plugin.load_headers_ini()
+    connection.transaction.header.add_end('From', '3M Billing <x@example.net>')
+    await run('from_phish')
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['from_phish(3m)'])
+  })
+
+  for (const hook of ['from_match', 'from_phish']) {
+    it(`${hook} records an error instead of throwing after the TLD wait`, async () => {
+      connection.transaction.header.add_end('From', 'PayPal <service@example.net>')
+      connection.transaction.mail_from = { isNull: () => false, address: () => 'legacy@example.com' }
+      connection.transaction.header.get_decoded = () => {
+        throw new Error('boom')
+      }
+      assert.deepEqual(await run(hook), [])
+      assert.deepEqual(connection.transaction.results.get(plugin).err, [`${hook}: boom`])
+    })
+  }
+
+  it('has_fcrdns_match checks every FCrDNS name', async () => {
+    await tlds.ready
+    connection.results.add({ name: 'fcrdns' }, { fcrdns: ['generic-1.isp.example', 'mx.example.com'] })
+    assert.equal(plugin.has_fcrdns_match('example.com', connection), true)
+  })
+
+  it('from_phish accepts a mixed-case domain in phish_targets', async () => {
+    plugin.cfg.phish_targets = { paypal: 'PayPal.com' }
+    plugin.config.get = () => plugin.cfg
+    plugin.load_headers_ini()
+    connection.transaction.header.add_end('From', 'PayPal <service@paypal.com>')
+    await run('from_phish')
+    assert.deepEqual(connection.transaction.results.get(plugin).pass, ['from_phish'])
+  })
+
+  for (const host of ['paypal.com.evil.example', 'notpaypal.com', 'paypalXcom']) {
+    it(`has_auth_match rejects ${host} for paypal.com`, () => {
+      connection.transaction.results.add({ name: 'spf' }, { scope: 'mfrom', result: 'Pass', domain: host })
+      connection.transaction.results.add({ name: 'dkim' }, { pass: host })
+      connection.transaction.notes.dkim_results = [{ result: 'pass', domain: host }]
+      assert.equal(plugin.has_auth_match('paypal.com', connection), false)
+    })
+  }
+
+  it('has_auth_match accepts a subdomain', () => {
+    connection.transaction.notes.dkim_results = [{ result: 'pass', domain: 'e.PayPal.com' }]
+    assert.equal(plugin.has_auth_match('paypal.com', connection), true)
   })
 })

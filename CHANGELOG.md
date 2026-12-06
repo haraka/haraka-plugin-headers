@@ -4,6 +4,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [2.0.0] - 2026-12-06
+
+- change: convert to ESM, require Node 24+
+- change: exports map; no deep imports
+- feat: .d.ts generated from JSDoc
+- dep: use the @haraka/* libraries
+- fix: skip checks when the txn is gone
+- fix: wait for the TLD lists to load
+- fix: a group in From is unparseable
+- fix: trim spaces in required and singular
+- fix(direct_to_mx): no Received reports none
+- fix(user_agent): drop CRLF from the result
+- change(delivered_to): now matches, and rejects
+- fix(from_match): null sender fails as null
+- fix(from_phish): auth needs domain or subdomain
+- fix(from_phish): use the txn's SPF mfrom pass
+- fix(from_phish): normalize look-alike brands
+- fix(from_phish): ignore phish_targets case
+- fix: any FCrDNS name can match
+- fix(mailing_list): sanitize logged headers
+- doc: use paypal in the phish_targets example
+
 ### [1.2.1] - 2026-10-07
 
 - fix(phish): check brands in unparseable From #19
@@ -88,3 +110,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [1.1.3]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v1.1.3
 [1.2.0]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v1.2.0
 [1.2.1]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v1.2.1
+[2.0.0]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v2.0.0
