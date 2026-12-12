@@ -6,7 +6,7 @@ import * as utils from '@haraka/utils'
 /**
  * @typedef {object} PhishTarget
  * @property {string} brand
- * @property {string} domain
+ * @property {string[]} domains organizational domains the brand sends from
  * @property {RegExp} pattern
  */
 
@@ -157,20 +157,24 @@ export function load_headers_ini() {
     for (const domain in this.cfg.phish_domains) {
       this.phish_targets.push({
         brand: domain.split('.').slice(0, -1).join('.'),
-        domain: domain.toLowerCase(),
+        domains: [domain.toLowerCase()],
         pattern: new RegExp(utils.regexp_escape(normalize_lookalikes(domain)), 'i'),
       })
     }
   }
 
   if (this.cfg.phish_targets) {
-    for (const [brand, domain] of Object.entries(this.cfg.phish_targets)) {
+    for (const [brand, domains] of Object.entries(this.cfg.phish_targets)) {
       // From is normalized before matching, so the brand must be too. Word
       // boundaries, so "chase" doesn't match "purchase".
       const escaped_name = utils.regexp_escape(normalize_lookalikes(brand))
       this.phish_targets.push({
         brand: brand.toLowerCase(),
-        domain: String(domain).toLowerCase(),
+        // a brand may send from several domains: citibank=citibank.com,citi.com
+        domains: String(domains)
+          .toLowerCase()
+          .split(/[\s,]+/)
+          .filter(Boolean),
         pattern: new RegExp(`\\b${escaped_name}\\b`, 'i'),
       })
     }
@@ -476,16 +480,16 @@ function check_phish(next, connection) {
   const normalized = this.normalize_lookalikes(hdr_from)
   for (const pt of this.phish_targets) {
     if (!pt.pattern.test(normalized)) continue
-    if (hdr_from_domain === pt.domain) continue
-    if (this.has_auth_match(pt.domain, connection)) continue
+    if (pt.domains.includes(hdr_from_domain)) continue
+    if (pt.domains.some((domain) => this.has_auth_match(domain, connection))) continue
 
     txn.results.add(this, {
       fail: `from_phish(${pt.brand})`,
-      msg: `'${pt.brand}' found when domain is '${hdr_from_domain}' instead of '${pt.domain}'`,
+      msg: `'${pt.brand}' found when domain is '${hdr_from_domain}' instead of '${pt.domains.join("' or '")}'`,
     })
 
     if (this.cfg.reject.from_phish) {
-      return next(DENY, `Phishing message appears to impersonate ${pt.domain}`)
+      return next(DENY, `Phishing message appears to impersonate ${pt.domains[0]}`)
     }
     return next()
   }

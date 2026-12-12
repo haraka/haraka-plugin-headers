@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- feat(from_phish): a brand may list several domains
+
 ### [2.0.0] - 2026-12-06
 
 - change: convert to ESM, require Node 24+
