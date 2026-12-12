@@ -98,6 +98,13 @@ paypal=paypal.com
 
 In the example shown, if the word Costco (or common lookalikes such as c0stc0) appear in the From display name, then the From domain must originate from costco.com.
 
+A brand that sends from more than one domain lists them all, separated by commas:
+
+```ini
+[phish_targets]
+citibank=citibank.com,citi.com
+```
+
 # Configuration
 
 The headers.ini file can contain [check] and [reject] sections.

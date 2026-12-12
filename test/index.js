@@ -925,6 +925,49 @@ describe('edge cases', () => {
     assert.equal(plugin.has_fcrdns_match('example.com', connection), true)
   })
 
+  describe('from_phish with a brand on several domains', () => {
+    const load = () => {
+      plugin.cfg.phish_targets = { citibank: 'citibank.com, Citi.com' }
+      plugin.config.get = () => plugin.cfg
+      plugin.load_headers_ini()
+    }
+
+    it('parses a comma separated list', () => {
+      load()
+      assert.deepEqual(plugin.phish_targets[0].domains, ['citibank.com', 'citi.com'])
+    })
+
+    it('passes a From on the second domain', async () => {
+      await tlds.ready
+      load()
+      connection.transaction.header.add_end('From', 'Citibank <citicards@info6.citi.com>')
+      await run('from_phish')
+      assert.deepEqual(connection.transaction.results.get(plugin).pass, ['from_phish'])
+    })
+
+    it('passes SPF for the second domain', async () => {
+      await tlds.ready
+      load()
+      connection.transaction.header.add_end('From', 'Citibank <alerts@example.net>')
+      connection.transaction.results.add(
+        { name: 'spf' },
+        { scope: 'mfrom', result: 'Pass', domain: 'bounce.info15.citi.com' },
+      )
+      await run('from_phish')
+      assert.deepEqual(connection.transaction.results.get(plugin).pass, ['from_phish'])
+    })
+
+    it('fails a domain not in the list, naming them all', async () => {
+      await tlds.ready
+      load()
+      connection.transaction.header.add_end('From', 'Citibank <alerts@example.net>')
+      await run('from_phish')
+      const r = connection.transaction.results.get(plugin)
+      assert.deepEqual(r.fail, ['from_phish(citibank)'])
+      assert.match(r.msg[0], /instead of 'citibank\.com' or 'citi\.com'/)
+    })
+  })
+
   it('from_phish accepts a mixed-case domain in phish_targets', async () => {
     plugin.cfg.phish_targets = { paypal: 'PayPal.com' }
     plugin.config.get = () => plugin.cfg
