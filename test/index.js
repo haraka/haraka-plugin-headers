@@ -1048,7 +1048,7 @@ describe('broken_mime', () => {
   it('rejects on a defect', async () => {
     connection.transaction.parse_body = true
     plugin.cfg.reject.broken_mime = true
-    connection.transaction.results.add({ name: 'mime' }, { fail: 'unclosed_quote(content-type)' })
+    connection.transaction.results.add({ name: 'mime' }, { fail: 'ambiguous_params(content-type)' })
     assert.deepEqual(await run(), { res: DENY, msg: 'Ambiguous MIME structure' })
   })
 })
