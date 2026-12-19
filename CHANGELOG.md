@@ -4,6 +4,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [2.1.0] - 2026-12-19
+
+#### Added
+
+- broken_mime check; reject RFC violations by default
+- a brand may list several domains (#23)
+
+#### Changed
+
+- use the ambiguous_params defect name
+
+#### Other
+
+- doc(broken_mime): ambiguous parameters are non-strict RFC 2045
+- doc(broken_mime): what makes parameters ambiguous
+- doc(broken_mime): ambiguous_params replaces unclosed_quote
+- doc(broken_mime): list repeated Content-Disposition
+
 - feat(from_phish): a brand may list several domains
 - feat: broken_mime check, reject ambiguous MIME
 - feat: separate reject switch for unparseable Date
@@ -116,3 +134,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [1.2.0]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v1.2.0
 [1.2.1]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v1.2.1
 [2.0.0]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v2.0.0
+[2.1.0]: https://github.com/haraka/haraka-plugin-headers/releases/tag/v2.1.0
