@@ -6,26 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### [2.1.0] - 2026-12-19
 
-#### Added
-
-- broken_mime check; reject RFC violations by default
-- a brand may list several domains (#23)
-
-#### Changed
-
-- use the ambiguous_params defect name
-
-#### Other
-
+- feat: broken_mime check, reject ambiguous MIME
+- feat(from_phish): a brand may list several domains (#23)
+- feat: separate reject switch for unparseable Date
+- change: reject RFC violations by default
+- change: use the ambiguous_params defect name
 - doc(broken_mime): ambiguous parameters are non-strict RFC 2045
 - doc(broken_mime): what makes parameters ambiguous
 - doc(broken_mime): ambiguous_params replaces unclosed_quote
 - doc(broken_mime): list repeated Content-Disposition
-
-- feat(from_phish): a brand may list several domains
-- feat: broken_mime check, reject ambiguous MIME
-- feat: separate reject switch for unparseable Date
-- change: reject RFC header violations by default
 
 ### [2.0.0] - 2026-12-06
 
