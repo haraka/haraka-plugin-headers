@@ -35,6 +35,7 @@ const CHECKS = [
   'delivered_to',
   'mailing_list',
   'from_phish',
+  'broken_mime',
 ]
 
 const MLMS = {
@@ -117,6 +118,16 @@ export function register() {
   for (const check of CHECKS) {
     if (this.cfg.check[check]) this.register_hook('data_post', check)
   }
+
+  if (this.cfg.check.broken_mime && this.cfg.reject.broken_mime) {
+    this.register_hook('data', 'parse_body')
+  }
+}
+
+// MIME defects are found while the body is parsed
+export function parse_body(next, connection) {
+  if (connection.transaction) connection.transaction.parse_body = true
+  next()
 }
 
 export function load_headers_ini() {
@@ -134,13 +145,16 @@ export function load_headers_ini() {
         '+check.delivered_to',
         '+check.mailing_list',
         '+check.from_phish',
+        '+check.broken_mime',
 
-        '-reject.duplicate_singular',
+        '+reject.duplicate_singular',
         '-reject.missing_required',
-        '-reject.invalid_return_path',
+        '+reject.invalid_return_path',
+        '+reject.unparseable_date',
         '-reject.invalid_date',
         '+reject.delivered_to',
         '-reject.from_phish',
+        '-reject.broken_mime',
       ],
     },
     () => {
@@ -266,7 +280,7 @@ export function invalid_date(next, connection) {
 
   if (Number.isNaN(msg_date)) {
     txn.results.add(this, { fail: 'invalid_date(unparseable)' })
-    if (this.cfg.reject.invalid_date) {
+    if (this.cfg.reject.unparseable_date) {
       return next(DENY, 'The Date header could not be parsed')
     }
     return next()
@@ -551,4 +565,24 @@ export function normalize_lookalikes(text) {
 export function has_fcrdns_match(sender_od, connection) {
   const fcrdns = as_list(connection.results.get('fcrdns')?.fcrdns)
   return fcrdns.some((host) => tlds.get_organizational_domain(host) === sender_od)
+}
+
+export function broken_mime(next, connection) {
+  const txn = connection.transaction
+  if (!txn) return next()
+
+  if (!txn.parse_body) {
+    txn.results.add(this, { skip: 'broken_mime(body not parsed)' })
+    return next()
+  }
+
+  const defects = txn.results.get('mime')?.fail ?? []
+  if (!defects.length) {
+    txn.results.add(this, { pass: 'broken_mime' })
+    return next()
+  }
+
+  txn.results.add(this, { fail: `broken_mime(${defects.join(',')})` })
+  if (this.cfg.reject.broken_mime) return next(DENY, 'Ambiguous MIME structure')
+  next()
 }

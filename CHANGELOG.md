@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Unreleased
 
 - feat(from_phish): a brand may list several domains
+- feat: broken_mime check, reject ambiguous MIME
+- feat: separate reject switch for unparseable Date
+- change: reject RFC header violations by default
 
 ### [2.0.0] - 2026-12-06
 

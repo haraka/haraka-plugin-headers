@@ -58,6 +58,8 @@ date_future_days=2
 date_past_days=15
 ```
 
+`[reject] invalid_date` covers that window; `[reject] unparseable_date` covers a Date that cannot be parsed.
+
 ## user_agent
 
 Attempt to determine the User-Agent that generated the email. A UA is
@@ -105,6 +107,12 @@ A brand that sends from more than one domain lists them all, separated by commas
 citibank=citibank.com,citi.com
 ```
 
+## broken_mime
+
+Fails when Haraka recorded a MIME defect for the message: a `Content-Type` or `Content-Disposition` with an unclosed quote, a repeated `Content-Type`, or a multipart part without a usable boundary. Parsers disagree on these, so a part one parser skips can be the attachment another delivers.
+
+Defects are found while the body is parsed. With `[reject] broken_mime=true` this plugin turns body parsing on; otherwise the check skips messages whose body no plugin parsed.
+
 # Configuration
 
 The headers.ini file can contain [check] and [reject] sections.
@@ -129,12 +137,18 @@ mailing_list=true
 ## [reject]
 
 Turning off reject for a check lets it be enabled (for data collection)
-without interrupting mail flow. To prevent a missing header from causing
-messages to be rejected:
+without interrupting mail flow. Defaults:
 
 ```ini
 [reject]
+duplicate_singular=true
+invalid_return_path=true
+unparseable_date=true   ; Date that cannot be parsed
 missing_required=false
+invalid_date=false      ; Date outside date_past_days / date_future_days
+delivered_to=true
+from_phish=false
+broken_mime=false
 ```
 
 <!-- leave these buried at the bottom of the document -->
