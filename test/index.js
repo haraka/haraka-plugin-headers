@@ -30,6 +30,23 @@ describe('load_headers_ini', () => {
     plugin.load_headers_ini()
     assert.equal(plugin.cfg.check.duplicate_singular, true)
   })
+
+  it('rejects RFC violations by default', () => {
+    plugin.load_headers_ini()
+    assert.deepEqual(
+      { ...plugin.cfg.reject },
+      {
+        duplicate_singular: true,
+        missing_required: false,
+        invalid_return_path: true,
+        unparseable_date: true,
+        invalid_date: false,
+        delivered_to: true,
+        from_phish: false,
+        broken_mime: false,
+      },
+    )
+  })
 })
 
 describe('user_agent', () => {
@@ -666,7 +683,7 @@ describe('invalid_date', () => {
 
   it('flags an unparseable Date as fail rather than passing', (t, done) => {
     connection.transaction.add_header('Date', 'not a real date')
-    plugin.cfg.reject.invalid_date = false
+    plugin.cfg.reject.unparseable_date = false
     plugin.invalid_date((code) => {
       assert.equal(code, undefined)
       const r = connection.transaction.results.get(plugin)
@@ -678,10 +695,20 @@ describe('invalid_date', () => {
 
   it('DENYs an unparseable Date when reject is on', (t, done) => {
     connection.transaction.add_header('Date', 'not a real date')
-    plugin.cfg.reject.invalid_date = true
+    plugin.cfg.reject.unparseable_date = true
     plugin.invalid_date((code, msg) => {
       assert.equal(code, constants.DENY)
       assert.match(msg, /could not be parsed/)
+      done()
+    }, connection)
+  })
+
+  it('reject.invalid_date does not reject an unparseable Date', (t, done) => {
+    connection.transaction.add_header('Date', 'not a real date')
+    plugin.cfg.reject.invalid_date = true
+    plugin.cfg.reject.unparseable_date = false
+    plugin.invalid_date((code) => {
+      assert.equal(code, undefined)
       done()
     }, connection)
   })
@@ -814,6 +841,7 @@ describe('edge cases', () => {
     'delivered_to',
     'mailing_list',
     'from_phish',
+    'broken_mime',
   ]) {
     it(`${hook} skips when the transaction is gone`, async () => {
       connection.transaction = null
@@ -989,5 +1017,61 @@ describe('edge cases', () => {
   it('has_auth_match accepts a subdomain', () => {
     connection.transaction.notes.dkim_results = [{ result: 'pass', domain: 'e.PayPal.com' }]
     assert.equal(plugin.has_auth_match('paypal.com', connection), true)
+  })
+})
+
+describe('broken_mime', () => {
+  const run = () =>
+    new Promise((resolve) => {
+      plugin.broken_mime((res, msg) => resolve({ res, msg }), connection)
+    })
+
+  it('skips when the body was not parsed', async () => {
+    assert.deepEqual(await run(), { res: undefined, msg: undefined })
+    assert.deepEqual(connection.transaction.results.get(plugin).skip, ['broken_mime(body not parsed)'])
+  })
+
+  it('passes a message without defects', async () => {
+    connection.transaction.parse_body = true
+    assert.deepEqual(await run(), { res: undefined, msg: undefined })
+    assert.deepEqual(connection.transaction.results.get(plugin).pass, ['broken_mime'])
+  })
+
+  it('fails on a defect, reject disabled', async () => {
+    connection.transaction.parse_body = true
+    plugin.cfg.reject.broken_mime = false
+    connection.transaction.results.add({ name: 'mime' }, { fail: 'no_boundary' })
+    assert.deepEqual(await run(), { res: undefined, msg: undefined })
+    assert.deepEqual(connection.transaction.results.get(plugin).fail, ['broken_mime(no_boundary)'])
+  })
+
+  it('rejects on a defect', async () => {
+    connection.transaction.parse_body = true
+    plugin.cfg.reject.broken_mime = true
+    connection.transaction.results.add({ name: 'mime' }, { fail: 'ambiguous_params(content-type)' })
+    assert.deepEqual(await run(), { res: DENY, msg: 'Ambiguous MIME structure' })
+  })
+})
+
+describe('parse_body', () => {
+  it('turns on body parsing', (t, done) => {
+    plugin.parse_body(() => {
+      assert.equal(connection.transaction.parse_body, true)
+      done()
+    }, connection)
+  })
+
+  it('is registered only when broken_mime rejects', () => {
+    const dataHooks = (check, reject) => {
+      const p = makePlugin('haraka-plugin-headers')
+      p.load_headers_ini = function () {
+        this.cfg = { main: {}, check: { broken_mime: check }, reject: { broken_mime: reject } }
+      }
+      p.register()
+      return p.hooks.data ?? []
+    }
+    assert.deepEqual(dataHooks(true, false), [])
+    assert.deepEqual(dataHooks(true, true), ['parse_body'])
+    assert.deepEqual(dataHooks(false, true), [])
   })
 })

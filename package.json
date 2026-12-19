@@ -1,6 +1,6 @@
 {
   "name": "haraka-plugin-headers",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Haraka plugin that performs tests on email headers",
   "main": "./index.js",
   "files": [
