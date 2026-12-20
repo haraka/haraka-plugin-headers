@@ -154,7 +154,7 @@ export function load_headers_ini() {
         '-reject.invalid_date',
         '+reject.delivered_to',
         '-reject.from_phish',
-        '-reject.broken_mime',
+        '+reject.broken_mime',
       ],
     },
     () => {

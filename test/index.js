@@ -43,7 +43,7 @@ describe('load_headers_ini', () => {
         invalid_date: false,
         delivered_to: true,
         from_phish: false,
-        broken_mime: false,
+        broken_mime: true,
       },
     )
   })
@@ -1067,6 +1067,8 @@ describe('parse_body', () => {
       p.load_headers_ini = function () {
         this.cfg = { main: {}, check: { broken_mime: check }, reject: { broken_mime: reject } }
       }
+      // makePlugin registered with the shipped defaults
+      p.hooks = {}
       p.register()
       return p.hooks.data ?? []
     }

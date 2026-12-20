@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- change: reject ambiguous MIME by default
+
 ### [2.1.0] - 2026-12-19
 
 - feat: broken_mime check, reject ambiguous MIME

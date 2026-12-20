@@ -109,9 +109,9 @@ citibank=citibank.com,citi.com
 
 ## broken_mime
 
-Fails when Haraka recorded a MIME defect for the message: a `Content-Type` or `Content-Disposition` whose parameters are not strict RFC 2045 syntax or repeat a parameter, a repeated `Content-Type` or `Content-Disposition`, or a multipart part without a usable boundary. Parsers disagree on these, so a part one parser skips can be the attachment another delivers.
+Fails when Haraka recorded a MIME defect for the message: a `Content-Type` or `Content-Disposition` whose parameters are not strict RFC 2045 syntax or repeat a parameter, a repeated `Content-Type` or `Content-Disposition`, a multipart part without a usable boundary, a part header line that is neither a header nor a fold, or more parts than the parser takes. Parsers disagree on these, or some of the message went unparsed, so a part one parser skips can be the attachment another delivers.
 
-Defects are found while the body is parsed. With `[reject] broken_mime=true` this plugin turns body parsing on; otherwise the check skips messages whose body no plugin parsed.
+Defects are found while the body is parsed. With `[reject] broken_mime=true`, the default, this plugin turns body parsing on for every message; otherwise the check skips messages whose body no plugin parsed.
 
 # Configuration
 
@@ -148,7 +148,7 @@ missing_required=false
 invalid_date=false      ; Date outside date_past_days / date_future_days
 delivered_to=true
 from_phish=false
-broken_mime=false
+broken_mime=true
 ```
 
 <!-- leave these buried at the bottom of the document -->
