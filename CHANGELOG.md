@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Unreleased
 
 - change: reject ambiguous MIME by default
+- fix(from_match, from_phish): parse From before decoding it
 
 ### [2.1.0] - 2026-12-19
 
