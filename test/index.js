@@ -904,6 +904,35 @@ describe('edge cases', () => {
     assert.deepEqual(connection.transaction.results.get(plugin).fail, ['from_match(unparsable)'])
   })
 
+  describe('specials inside an encoded-word', () => {
+    const encoded_from = (name, addr) => `From: =?UTF-8?B?${Buffer.from(name).toString('base64')}?=\r\n <${addr}>\r\n`
+
+    for (const name of ['foo:bar', 'Doe, John', 'a <b', 'x@paypal.com <x@paypal.com>']) {
+      it(`from_match parses the address after ${name}`, async () => {
+        connection.transaction.mail_from = new Address('<user@example.com>')
+        connection.transaction.header.parse([encoded_from(name, 'user@example.com')])
+        await run('from_match')
+        const r = connection.transaction.results.get(plugin)
+        assert.deepEqual(r.fail, [])
+        assert.deepEqual(r.pass, ['from_match'])
+      })
+    }
+
+    it('from_phish passes a brand sending from its own domain', async () => {
+      connection.transaction.header.parse([encoded_from('PayPal: Receipt', 'service@paypal.com')])
+      await run('from_phish')
+      const r = connection.transaction.results.get(plugin)
+      assert.deepEqual(r.fail, [])
+      assert.deepEqual(r.pass, ['from_phish'])
+    })
+
+    it('from_phish still sees a brand in the decoded name', async () => {
+      connection.transaction.header.parse([encoded_from('PayPal: Receipt', 'x@example.net')])
+      await run('from_phish')
+      assert.deepEqual(connection.transaction.results.get(plugin).fail, ['from_phish(paypal)'])
+    })
+  })
+
   it('from_phish treats a group in From as unparseable', async () => {
     connection.transaction.header.add_end('From', 'PayPal: a@example.net;')
     await run('from_phish')
@@ -939,9 +968,10 @@ describe('edge cases', () => {
     it(`${hook} records an error instead of throwing after the TLD wait`, async () => {
       connection.transaction.header.add_end('From', 'PayPal <service@example.net>')
       connection.transaction.mail_from = { isNull: () => false, address: () => 'legacy@example.com' }
-      connection.transaction.header.get_decoded = () => {
+      const boom = () => {
         throw new Error('boom')
       }
+      Object.assign(connection.transaction.header, { get: boom, get_decoded: boom })
       assert.deepEqual(await run(hook), [])
       assert.deepEqual(connection.transaction.results.get(plugin).err, [`${hook}: boom`])
     })

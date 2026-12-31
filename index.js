@@ -85,9 +85,11 @@ function parse_from(hdr) {
   }
 }
 
+// RFC 2047 §6.2: parse a header before decoding its encoded-words, which may
+// hold specials such as ':' that aren't legal unquoted.
 // RFC 5322 doesn't allow a group in From, and a Group has no address
-function first_mailbox(hdr) {
-  const addr = parse_from(hdr)[0]
+function first_mailbox(raw_hdr) {
+  const addr = parse_from(raw_hdr)[0]
   return addr?.address ? addr : undefined
 }
 
@@ -378,7 +380,7 @@ function match_from(next, connection) {
     return next()
   }
 
-  const hdr_from = txn.header.get_decoded('From')
+  const hdr_from = txn.header.get('From')
   if (!hdr_from) {
     txn.results.add(this, { fail: 'from_match(missing)' })
     return next()
@@ -483,7 +485,7 @@ function check_phish(next, connection) {
 
   let hdr_from_addr
   try {
-    hdr_from_addr = first_mailbox(hdr_from)
+    hdr_from_addr = first_mailbox(txn.header.get('from'))
   } catch {
     // the brand patterns don't need the address, so an unparseable From must still be checked
   }
